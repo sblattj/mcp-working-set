@@ -136,7 +136,8 @@ async function main(argv: string[]): Promise<number> {
   }
 }
 
-if (import.meta.main) {
+/** Run the command line and exit with its code. */
+export function run(): void {
   main(process.argv.slice(2)).then(
     (code) => process.exit(code),
     (err: unknown) => {
@@ -145,5 +146,7 @@ if (import.meta.main) {
     },
   );
 }
+
+if (import.meta.main) run();
 
 export { main };

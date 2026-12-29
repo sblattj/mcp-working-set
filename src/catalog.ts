@@ -84,6 +84,7 @@ export class Catalog {
 export class WorkingSet {
   private cache: { mtimeMs: number; names: Set<string> } | undefined;
   private missingLogged = false;
+  private pinsOnly: Set<string> | undefined;
 
   constructor(
     readonly path: string,
@@ -91,7 +92,7 @@ export class WorkingSet {
     private readonly log: (msg: string) => void = () => {},
   ) {}
 
-  /** promoted ∪ pinned from the file, plus config pins; meta-tool names never count. */
+  /** promoted ∪ pinned from the file, plus config pins; meta-tool names never count. The same Set until the file changes. */
   names(): Set<string> {
     let mtimeMs: number;
     try {
@@ -102,7 +103,7 @@ export class WorkingSet {
         this.missingLogged = true;
         this.log(`working set missing: ${this.path}; listing config pins and meta-tools only`);
       }
-      return this.withPins([]);
+      return (this.pinsOnly ??= this.withPins([]));
     }
     this.missingLogged = false;
     if (this.cache && this.cache.mtimeMs === mtimeMs) return this.cache.names;
@@ -117,7 +118,7 @@ export class WorkingSet {
       return names;
     } catch (err) {
       this.log(`working set unreadable (${err instanceof Error ? err.message : err}); keeping the previous set`);
-      return this.cache?.names ?? this.withPins([]);
+      return this.cache?.names ?? (this.pinsOnly ??= this.withPins([]));
     }
   }
 

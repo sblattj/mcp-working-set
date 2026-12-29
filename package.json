@@ -5,9 +5,12 @@
   "license": "MIT",
   "type": "module",
   "bin": {
-    "mws": "./src/cli.ts"
+    "mws": "./bin/mws.js"
   },
   "files": [
+    "bin",
+    "dist",
+    "scripts",
     "src",
     "README.md",
     "LICENSE"
@@ -16,6 +19,8 @@
     "bun": ">=1.3"
   },
   "scripts": {
+    "build": "bun run ./scripts/build.ts",
+    "prepare": "bun run ./scripts/build.ts",
     "serve": "bun run ./src/cli.ts serve",
     "test": "bun test",
     "typecheck": "tsc --noEmit"

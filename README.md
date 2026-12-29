@@ -23,11 +23,13 @@ Requires [Bun](https://bun.sh) 1.3 or newer.
 
 ```sh
 git clone https://github.com/sblattj/mcp-working-set.git && cd mcp-working-set
-bun install
-bun run src/cli.ts init      # writes ~/.config/mcp-working-set/config.json
+bun install                  # also builds dist/mws.js
+bun dist/mws.js init         # writes ~/.config/mcp-working-set/config.json
 # edit "upstream" in that file, then:
-bun run src/cli.ts serve     # listens on http://127.0.0.1:4484/mcp
+bun dist/mws.js serve        # listens on http://127.0.0.1:4484/mcp
 ```
+
+`dist/mws.js` is the whole program in one file: it needs Bun but no `node_modules`, so it can be copied anywhere on its own, and it starts with less memory than the source. After a `git pull`, run `bun install` or `bun run build` to refresh it. `bun src/cli.ts <command>` runs the same program from source, and so does `mws` when the bundle has not been built.
 
 `bun link` puts an `mws` command on your PATH (`mws serve`, `mws search ...`). The package is not on npm yet, so `bunx mcp-working-set` does not work until it is.
 
@@ -166,6 +168,7 @@ Your numbers will differ; `mws report` prints yours.
 bun install
 bun test          # offline: stub upstreams (stateless HTTP, session HTTP, stdio, dead, hung)
 bun run typecheck
+bun run build     # dist/mws.js, one file with every dependency
 ```
 
 `test/fixtures/catalog.json` is a synthetic 60-tool catalog (mail, calendar, drive, browser, codesearch) and `test/fixtures/search-gold.json` a 50-query gold set for it; `bun test` prints the top-1 and top-3 hit rates and fails below 70% and 90%.

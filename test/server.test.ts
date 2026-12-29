@@ -1,6 +1,6 @@
 // Offline tests: stub upstreams (SDK servers on OS-assigned ports, plus a stdio child) stand in
 // for the real server, and requests go through Proxy.httpHandler(), the same entry `mws serve` uses.
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -184,6 +184,33 @@ describe("modern HTTP upstream", () => {
     // the served instructions come from the last-good catalog on disk once one exists
     const init = await p.rpc("server/discover");
     expect(JSON.stringify(init)).toContain("4 backends");
+    await q.close();
+  });
+
+  test("instructions are built once per catalog or working-set change, not per request", async () => {
+    const q = makeProxy({ url: stub.url }, { timeouts: { listMs: 1000, catalogTtlMs: 60_000 } });
+    const built = spyOn(q.proxy as any, "buildInstructions");
+    const served = async () => (await q.rpc("server/discover")).result.instructions as string;
+    // No catalog and no working-set.json yet: one generic text, however many requests.
+    expect(await served()).not.toMatch(/\d+ tools/);
+    for (let i = 0; i < 5; i++) await served();
+    expect(built).toHaveBeenCalledTimes(1);
+    // The first catalog arrives.
+    await q.proxy.catalog.tools();
+    expect(await served()).toContain("4 tools");
+    for (let i = 0; i < 5; i++) await q.rpc("tools/call", { name: "drive_search_files", arguments: {} });
+    expect(built).toHaveBeenCalledTimes(2);
+    // A promotion shows up on the next request.
+    q.writeWorkingSet({ promoted: ["mail_list_labels"], pinned: [] });
+    expect(await served()).toContain("1 are listed. The other 3");
+    for (let i = 0; i < 5; i++) await q.listNames();
+    expect(built).toHaveBeenCalledTimes(3);
+    // So does a changed upstream catalog.
+    spyOn(q.proxy.upstream, "listTools").mockResolvedValue(STUB_TOOLS.slice(0, 3) as any);
+    await q.proxy.catalog.tools(true);
+    expect(await served()).toContain("3 tools");
+    await served();
+    expect(built).toHaveBeenCalledTimes(4);
     await q.close();
   });
 });

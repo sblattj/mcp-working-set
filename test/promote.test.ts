@@ -1,10 +1,13 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
+import * as fsp from "node:fs/promises";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { promoteMain, reportMain, decide, toolBytes } from "../src/promote/index.ts";
 import { callLogEvents, callLogStats } from "../src/promote/calllog.ts";
 import { claudeCodeAdapter } from "../src/promote/transcripts.ts";
+import { CHUNK_BYTES, forEachLine } from "../src/promote/lines.ts";
 import { derivePins, readFrontmatterPins } from "../src/promote/pins.ts";
 import type { Config, UsageEvent } from "../src/promote/types.ts";
 
@@ -76,6 +79,99 @@ async function run(extra: Partial<Config> = {}, argv: string[] = [], fetch?: Par
   return JSON.parse(readFileSync(out, "utf8")) as { promoted: string[]; pinned: string[]; notes: string; generated_at: string };
 }
 const scan = () => claudeCodeAdapter.scan(join(d, "p"), "toolbox");
+
+describe("transcripts are read line by line", () => {
+  const linesOf = (bytes: Buffer): string[] => {
+    const f = join(d, "lines.txt");
+    writeFileSync(f, bytes);
+    const got: string[] = [];
+    forEachLine(f, (l) => got.push(l.toString("utf8")));
+    return got;
+  };
+  // What splitting the whole decoded file gives, minus the empty piece after a final newline.
+  const whole = (bytes: Buffer): string[] => {
+    const all = bytes.toString("utf8").split("\n");
+    if (all.at(-1) === "") all.pop();
+    return all;
+  };
+
+  test("same lines as splitting the whole file, wherever a chunk ends", () => {
+    for (let off = -6; off <= 6; off++) {
+      for (const tail of ["\u6f22\u{1f600}\u00e9\nnext\r\n\nlast", "\n\u{1f600}\n", "\n"]) {
+        const bytes = Buffer.from("a".repeat(CHUNK_BYTES + off) + tail);
+        expect(linesOf(bytes)).toEqual(whole(bytes));
+      }
+    }
+    for (const bytes of [Buffer.from(""), Buffer.from("\n\n"), Buffer.from([0x61, 0xff, 0x0a, 0xe2, 0x82]), Buffer.from("x".repeat(CHUNK_BYTES * 3 + 1) + "\ny")]) {
+      expect(linesOf(bytes)).toEqual(whole(bytes));
+    }
+  });
+
+  test("a file many chunks long is never read whole", async () => {
+    const filler = JSON.stringify({ type: "user", message: { content: "x".repeat(4000) } });
+    write([entry(T("mail_first"), 1), ...Array(1000).fill(JSON.parse(filler)), entry(T("mail_last"), 1)]);
+    write([entry(T("mail_other"), 1)], [], "t.jsonl");
+    const size = fs.statSync(join(proj, "s.jsonl")).size;
+    expect(size).toBeGreaterThan(CHUNK_BYTES * 10);
+    const reads = spyOn(fs, "readSync");
+    const others = [spyOn(fs, "readFileSync"), spyOn(fsp, "readFile")];
+    try {
+      expect((await scan()).events.map((e) => e.tool)).toEqual(["mail_first", "mail_last", "mail_other"]);
+      expect(reads.mock.calls.length).toBeGreaterThanOrEqual(Math.floor(size / CHUNK_BYTES));
+      const buffers = reads.mock.calls.map((c) => (c[1] as Buffer).length);
+      expect(Math.max(...buffers)).toBe(CHUNK_BYTES);
+      expect(new Set(reads.mock.calls.map((c) => c[1])).size).toBe(1); // one buffer, reused across files
+      for (const o of others) expect(o).not.toHaveBeenCalled();
+    } finally {
+      reads.mockRestore();
+      for (const o of others) o.mockRestore();
+    }
+  });
+
+  test("lines that cannot matter are never parsed", async () => {
+    write([
+      ...Array(50).fill({ message: { content: "plain" } }),
+      ...Array(50).fill(result("nobody-waits", false)),
+      entry(T("mail_x"), 1, { uid: "U" }), result("U", true), ...Array(50).fill(result("U", false)),
+    ]);
+    const parsed = spyOn(JSON, "parse");
+    try {
+      expect((await scan()).events.map((e) => [e.tool, e.ok])).toEqual([["mail_x", false]]);
+      expect(parsed).toHaveBeenCalledTimes(2);
+    } finally {
+      parsed.mockRestore();
+    }
+  });
+
+  test("an error that is not a file error is not hidden", async () => {
+    write([entry(T("mail_x"), 1)]);
+    const reads = spyOn(fs, "readSync").mockImplementation(() => { throw new Error("bug"); });
+    try {
+      await expect(scan()).rejects.toThrow("bug");
+    } finally {
+      reads.mockRestore();
+    }
+  });
+
+  test("a file that fails part way counts for nothing; the other files still count", async () => {
+    const filler = JSON.stringify({ message: { content: "x".repeat(4000) } });
+    write([entry(T("mail_bad"), 1), entry("mcp__other__x", 1), ...Array(200).fill(JSON.parse(filler))], [], "a.jsonl");
+    write([entry(T("mail_good"), 1)], [], "b.jsonl");
+    const real = fs.readSync;
+    let n = 0;
+    const reads = spyOn(fs, "readSync").mockImplementation(((...a: Parameters<typeof fs.readSync>) => {
+      if (++n === 2) throw Object.assign(new Error("read failed"), { code: "EIO" });
+      return real(...a);
+    }) as typeof fs.readSync);
+    try {
+      const r = await scan();
+      expect(r.events.map((e) => e.tool)).toEqual(["mail_good"]);
+      expect(r.prefixes).toEqual({ toolbox: 1 });
+    } finally {
+      reads.mockRestore();
+    }
+  });
+});
 
 describe("session rule", () => {
   test("burst: 6 calls in 1 session is not promoted", async () => {

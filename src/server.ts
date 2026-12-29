@@ -45,6 +45,7 @@ export class Proxy {
   readonly workingSet: WorkingSet;
   readonly callLog: string;
   readonly log: (msg: string) => void;
+  private lastInstructions: { tools: Tool[] | undefined; listed: Set<string>; text: string } | undefined;
 
   constructor(
     readonly config: Config,
@@ -64,8 +65,20 @@ export class Proxy {
 
   // ---- instructions and meta-tools ---------------------------------------------------------
 
-  /** Instructions from a catalog (backend counts, totals) when one is known, else a generic text. */
+  /**
+   * Instructions from a catalog (backend counts, totals) when one is known, else a generic text.
+   * Every request asks for them, so the last text is kept until the catalog or the working set is
+   * replaced: both hand out the same object until then, and neither is ever changed in place.
+   */
   instructions(tools: Tool[] | undefined = this.catalog.lastGood(), listed: Set<string> = this.workingSet.names()): string {
+    const last = this.lastInstructions;
+    if (last && last.tools === tools && last.listed === listed) return last.text;
+    const text = this.buildInstructions(tools, listed);
+    this.lastInstructions = { tools, listed, text };
+    return text;
+  }
+
+  private buildInstructions(tools: Tool[] | undefined, listed: Set<string>): string {
     const name = this.config.serverName;
     const call =
       "run it with call_tool {name, arguments}. call_tool behaves exactly like calling the tool directly (same arguments, same errors). Do not guess arguments: search first.";
@@ -251,7 +264,7 @@ export class Proxy {
         // The listing CAN change (working-set.json edits), so no long cache hint: the SDK default
         // is ttlMs 0 / private, i.e. the client re-lists whenever it wants a fresh view.
         capabilities: { tools: { listChanged: false } },
-        // Built per request, synchronously: last-good catalog from memory/disk, never the network.
+        // Read per request, synchronously: last-good catalog from memory/disk, never the network.
         instructions: this.instructions(),
       },
     );
